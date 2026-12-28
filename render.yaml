@@ -1,6 +1,0 @@
-services:
-  - type: web
-    name: fx-firebase-api
-    runtime: node
-    buildCommand: npm install
-    startCommand: npm start
