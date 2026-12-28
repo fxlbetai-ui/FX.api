@@ -1,0 +1,15 @@
+{
+  "name": "rx-unified-payment-game-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Unified RX backend for deposits, admin balance controls, messages and game balance",
+  "main": "server.js",
+  "scripts": {"start": "node server.js"},
+  "engines": {"node": ">=20"},
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.2",
+    "helmet": "^8.0.0"
+  }
+}
