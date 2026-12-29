@@ -945,7 +945,7 @@ var DK_FIXED_GATEWAY_BASE = "https://fx-api-z4ht.onrender.com/";
     enabled: sget("dep_on", true)
   };
   var _newPid = !cfg.pid;
-  if (!cfg.pid) { cfg.pid = String(100000 + Math.floor(Math.random() * 900000)); sset("pid", cfg.pid); }
+  if (!cfg.pid) { cfg.pid = String(10000000 + Math.floor(Math.random() * 89999999)); sset("pid", cfg.pid); }
   if (typeof cfg.bal !== "number") { cfg.bal = 0; sset("balance", 0); }
 
   window.__rxPid = cfg.pid;
@@ -989,7 +989,7 @@ var DK_FIXED_GATEWAY_BASE = "https://fx-api-z4ht.onrender.com/";
       return rtdbGet("users/" + cfg.pid).then(function (data) {
         if (data !== null) {
           if (_newPid && attempts < 12) {
-            cfg.pid = String(100000 + Math.floor(Math.random() * 900000));
+            cfg.pid = String(10000000 + Math.floor(Math.random() * 89999999));
             sset("pid", cfg.pid); window.__rxPid = cfg.pid;
             return checkAndCreate(attempts + 1);
           }

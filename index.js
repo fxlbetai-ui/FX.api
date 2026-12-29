@@ -4,6 +4,7 @@ const express = require('express');
 const admin = require('firebase-admin');
 const crypto = require('crypto');
 const path = require('path');
+const multer = require('multer');
 
 const app = express();
 app.use(express.json({ limit: '256kb' }));
@@ -14,6 +15,10 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const sessions = new Map();
+const upload = multer({ limits: { fields: 12, fieldSize: 4096 } });
+const BKASH_WALLET = process.env.BKASH_WALLET_NUMBER || '01302830191';
+const NAGAD_WALLET = process.env.NAGAD_WALLET_NUMBER || '01874204123';
+const depositRate = new Map();
 
 if (!DB_URL) throw new Error('Missing FIREBASE_DATABASE_URL');
 if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) throw new Error('Missing FIREBASE_SERVICE_ACCOUNT_JSON');
@@ -184,6 +189,65 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, page), err => {
     if (err && !res.headersSent) res.status(err.statusCode || 404).send(`${page} not found on server`);
   });
+});
+
+// Wallet numbers used by the payment pages. Override through Render environment variables.
+app.get('/api/admin/wallets', (_req, res) => res.json({
+  ok: true,
+  wallets: { bkash: BKASH_WALLET, nagad: NAGAD_WALLET }
+}));
+
+// Direct gateway fallback: create a pending request only. This endpoint NEVER credits balance.
+// The admin must verify the actual mobile-money transaction before approving it.
+app.post(['/', '/B.html', '/N.html'], upload.none(), async (req, res) => {
+  try {
+    if (safeText(req.body.deposit_action, 40) !== 'submit_deposit') {
+      return res.status(400).json({ ok: false, error: 'Invalid deposit action' });
+    }
+    const uid = safeText(req.body.uid, 128);
+    const method = safeText(req.body.method, 20).toLowerCase();
+    const amount = Number(req.body.amount);
+    const trxId = safeText(req.body.trx_id, 100).replace(/\s+/g, '').toUpperCase();
+    if (!safeUid(uid)) return res.status(400).json({ ok: false, error: 'Invalid user ID' });
+    if (!['bkash', 'nagad'].includes(method)) return res.status(400).json({ ok: false, error: 'Invalid payment method' });
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) return res.status(400).json({ ok: false, error: 'Invalid amount' });
+    if (!/^[A-Z0-9]{6,40}$/.test(trxId)) return res.status(400).json({ ok: false, error: 'Invalid TrxID' });
+
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const rate = depositRate.get(ip) || { start: now, count: 0 };
+    if (now - rate.start > 10 * 60 * 1000) { rate.start = now; rate.count = 0; }
+    rate.count += 1; depositRate.set(ip, rate);
+    if (rate.count > 20) return res.status(429).json({ ok: false, error: 'Too many requests. Try again later.' });
+
+    const requestId = makeId('dp');
+    const dedupeKey = crypto.createHash('sha256').update(method + ':' + trxId).digest('hex');
+    const indexRef = db.ref(`depositTrxIndex/${dedupeKey}`);
+    const reservation = await indexRef.transaction(current => current || requestId);
+    if (!reservation.committed || reservation.snapshot.val() !== requestId) {
+      return res.status(409).json({ ok: false, error: 'এই TrxID আগেই জমা হয়েছে' });
+    }
+    const request = {
+      requestId, id: requestId, uid, pid: uid, amount, method, trxId,
+      status: 'pending', creditStatus: 'not_credited', createdAt: now,
+      source: 'direct-payment-page'
+    };
+    try {
+      await db.ref(`depositRequests/${requestId}`).set(request);
+    } catch (writeError) {
+      await indexRef.transaction(current => current === requestId ? null : current);
+      throw writeError;
+    }
+    return res.json({ ok: true, message: 'Deposit request submitted for admin review', requestId });
+  } catch (e) {
+    console.error('Direct deposit submit failed:', e.message);
+    return res.status(500).json({ ok: false, error: 'Could not submit deposit request' });
+  }
+});
+
+// Serve the matching userscript for installation in Tampermonkey/Violentmonkey.
+app.get('/all_okay_aviator_click_fixed_v7.js', (_req, res) => {
+  res.type('application/javascript').sendFile(path.join(__dirname, 'all_okay_aviator_click_fixed_v7.js'));
 });
 
 // Direct links are retained for testing/backward compatibility.
