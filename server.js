@@ -41,7 +41,7 @@ if (serviceAccountBase64 || serviceAccountJson) {
   admin.initializeApp({credential:admin.credential.applicationDefault(),databaseURL:DB_URL});
 }
 const db = admin.database();
-const cleanUid = v => { const uid=String(v || '').trim(); return /^\d{8}$/.test(uid) ? uid : ''; };
+const cleanUid = v => String(v || '').trim().replace(/[.#$\[\]\/]/g,'').slice(0,160);
 const num = v => { const n=Number(v); return Number.isFinite(n) && n>0 && n<=10000000 ? n : 0; };
 const apiAuth = (req,res,next) => {
   const key = req.query.api_key || req.body.api_key || req.get('x-api-key');
@@ -54,28 +54,6 @@ const adminAuth = (req,res,next) => {
     return res.status(401).json({ok:false,message:'Admin authentication required'});
   next();
 };
-// Create a user record only when this exact UID does not already exist.
- // Never search for, copy, or merge data from another UID.
-async function ensureUser(uid) {
-  if (!/^\d{8}$/.test(String(uid || ''))) throw new Error('UID must be exactly 8 digits');
-  const ref=db.ref(`${USERS_PATH}/${uid}`);
-  const result=await ref.transaction(current=>{
-    if (current !== null && current !== undefined) return;
-    return {uid, createdAt:admin.database.ServerValue.TIMESTAMP, [BALANCE_FIELD]:0};
-  });
-  const snap=result.snapshot;
-  return {uid, created:!!result.committed, user:snap.val()};
-}
-
-app.get('/api/user/ensure', async (req,res)=>{
-  try {
-    const uid=cleanUid(req.query.uid);
-    if (!uid) return res.status(400).json({ok:false,message:'UID must be exactly 8 digits'});
-    const result=await ensureUser(uid);
-    return res.json({ok:true,uid,created:result.created});
-  } catch(e) { return res.status(500).json({ok:false,message:e.message}); }
-});
-
 async function readBalance(uid) {
   const snap=await db.ref(`${USERS_PATH}/${uid}/${BALANCE_FIELD}`).get();
   return Number(snap.val() || 0);
@@ -97,8 +75,7 @@ app.all('/axpi.php', apiAuth, async (req,res)=>{
   try {
     const action=String(req.query.action || req.body.action || '').toLowerCase();
     const uid=cleanUid(req.query.id || req.body.id);
-    if (!uid) return res.status(400).json({status:'error',error:true,message:'UID must be exactly 8 digits'});
-    await ensureUser(uid);
+    if (!uid) return res.status(400).json({status:'error',error:true,message:'Missing id'});
     if (action==='check') return res.json({status:'success',balance:await readBalance(uid)});
     if (action==='add_exp_bal' || action==='sub') {
       const amount=num(req.query.amount || req.body.amount);
@@ -136,8 +113,7 @@ async function createDeposit(body) {
   const method=String(body.m || body.method || '').toLowerCase().slice(0,40);
   const gateway=String(body.gateway || (body.bk?'bk':body.ng?'ng':(method.startsWith('nagad')?'ng':'bk'))).toLowerCase();
   const wallet=String(body.wallet || '').trim().slice(0,80);
-  if(!uid || !amount || !trxId || !['bk','ng','bkash','nagad'].includes(gateway)) throw new Error('UID must be 8 digits and deposit information must be valid');
-  await ensureUser(uid);
+  if(!uid || !amount || !trxId || !['bk','ng','bkash','nagad'].includes(gateway)) throw new Error('Missing or invalid deposit information');
   const dup=await db.ref(DEPOSITS_PATH).orderByChild('trxId').equalTo(trxId).limitToFirst(1).get();
   if(dup.exists()) throw new Error('এই Transaction ID আগে জমা হয়েছে');
   const record={uid,amount,gateway:gateway==='bkash'?'bk':gateway==='nagad'?'ng':gateway,method:method || (gateway==='ng'?'nagad_send':'bkash_send'),trxId,wallet,status:'pending',createdAt:admin.database.ServerValue.TIMESTAMP};
@@ -163,20 +139,62 @@ app.get('/api/admin/deposits', adminAuth, async (req,res)=>{
 });
 app.post('/api/admin/deposits/:id/approve', adminAuth, async (req,res)=>{
   try {
-    const ref=db.ref(`${DEPOSITS_PATH}/${req.params.id}`);
-    const snap=await ref.get(); if(!snap.exists()) return res.status(404).json({ok:false,message:'Request not found'});
-    const d=snap.val(); if(d.status!=='pending') return res.status(409).json({ok:false,message:'Request already reviewed'});
-    const lock=await ref.transaction(current=>current && current.status==='pending' ? {...current,status:'processing',reviewedAt:admin.database.ServerValue.TIMESTAMP} : undefined);
-    if(!lock.committed) return res.status(409).json({ok:false,message:'Request already being reviewed'});
-    try {
-      const balance=await changeBalance(cleanUid(d.uid),num(d.amount),'add');
-      await ref.update({status:'approved',credited:true,balanceAfter:balance});
-      return res.json({ok:true,balance});
-    } catch(err) {
-      await ref.update({status:'pending',reviewedAt:null});
-      throw err;
+    const depositId=String(req.params.id || '');
+    if (!depositId || /[.#$\[\]\/]/.test(depositId))
+      return res.status(400).json({ok:false,message:'Invalid deposit request ID'});
+
+    // One RTDB root transaction atomically changes the request AND credits its UID.
+    // This prevents two simultaneous approvals (or retries) from crediting twice.
+    const depositPath=`${DEPOSITS_PATH}/${depositId}`;
+    const reviewedAt=Date.now();
+    let outcome='';
+    let finalBalance=null;
+    const result=await db.ref('/').transaction(root=>{
+      outcome=''; finalBalance=null;
+      if (!root || typeof root!=='object') { outcome='not-found'; return; }
+      const data=JSON.parse(JSON.stringify(root));
+      const getAt=(obj,path)=>path.split('/').filter(Boolean).reduce((v,k)=>v && typeof v==='object' ? v[k] : undefined,obj);
+      const setAt=(obj,path,value)=>{
+        const parts=path.split('/').filter(Boolean); let node=obj;
+        for(let i=0;i<parts.length-1;i++){
+          const key=parts[i]; if(!node[key] || typeof node[key]!=='object') node[key]={}; node=node[key];
+        }
+        node[parts[parts.length-1]]=value;
+      };
+      const deposit=getAt(data,depositPath);
+      if (!deposit) { outcome='not-found'; return; }
+      if (deposit.status==='approved' && deposit.credited===true) {
+        outcome='already-approved';
+        finalBalance=Number(getAt(data,`${USERS_PATH}/${deposit.uid}/${BALANCE_FIELD}`) || 0);
+        return; // no write, so no second credit
+      }
+      if (deposit.status!=='pending') { outcome='not-pending'; return; }
+      const uid=String(deposit.uid || '').trim();
+      const amount=num(deposit.amount);
+      if (!/^\d{8}$/.test(uid) || !amount) { outcome='invalid-request'; return; }
+      const userPath=`${USERS_PATH}/${uid}`;
+      let user=getAt(data,userPath);
+      if (!user || typeof user!=='object' || Array.isArray(user)) user={uid};
+      const old=Number(user[BALANCE_FIELD] || 0);
+      if (!Number.isFinite(old) || old<0) { outcome='invalid-balance'; return; }
+      finalBalance=old+amount;
+      user={...user,uid,[BALANCE_FIELD]:finalBalance};
+      setAt(data,userPath,user);
+      setAt(data,depositPath,{...deposit,status:'approved',credited:true,balanceAfter:finalBalance,reviewedAt});
+      outcome='approved';
+      return data;
+    }, undefined, false);
+
+    if (!result.committed) {
+      if (outcome==='already-approved') return res.status(409).json({ok:false,message:'Already approved; balance was not credited again',balance:finalBalance});
+      if (outcome==='not-found') return res.status(404).json({ok:false,message:'Request not found'});
+      if (outcome==='not-pending') return res.status(409).json({ok:false,message:'Request is not pending; check its status before retrying'});
+      if (outcome==='invalid-request') return res.status(400).json({ok:false,message:'Deposit has invalid UID or amount'});
+      if (outcome==='invalid-balance') return res.status(409).json({ok:false,message:'User balance is invalid; no credit was applied'});
+      return res.status(409).json({ok:false,message:'Approval was not committed; refresh requests and check balance'});
     }
-  } catch(e) { res.status(400).json({ok:false,message:e.message}); }
+    return res.json({ok:true,status:'approved',credited:true,balance:finalBalance,message:'Approved and credited exactly once'});
+  } catch(e) { return res.status(500).json({ok:false,message:e.message}); }
 });
 app.post('/api/admin/deposits/:id/reject', adminAuth, async (req,res)=>{
   try {
