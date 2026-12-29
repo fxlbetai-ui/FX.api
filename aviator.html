@@ -10,30 +10,6 @@
         #spribe-preloader { position:fixed; top:0; left:0; width:100%; height:100%; background:#000; display:flex; justify-content:center; align-items:center; z-index:100000; flex-direction:column; gap:16px; }
         #connection-screen { position:fixed; top:0; left:0; width:100%; height:100%; background:#000; display:none; justify-content:center; align-items:center; z-index:99999; }
     </style>
-<script>
-(function(){
-  const KEY='fx_browser_uid';
-  function getUID(){
-    let uid='';
-    try { uid=String(localStorage.getItem(KEY)||'').trim(); } catch(e){}
-    if(!/^\d{8}$/.test(uid)){
-      const a=new Uint32Array(1);
-      if(window.crypto&&crypto.getRandomValues) crypto.getRandomValues(a);
-      else a[0]=Math.floor(Math.random()*0xffffffff);
-      uid=String(10000000+(a[0]%90000000));
-      try { localStorage.setItem(KEY,uid); } catch(e){}
-    }
-    return uid;
-  }
-  window.fxBrowserUID=getUID();
-  document.addEventListener('DOMContentLoaded',function(){
-    const el=document.getElementById('userIdText');
-    if(el) el.textContent=getUID();
-    const av=document.getElementById('avatarImg');
-    if(av) av.src='https://api.dicebear.com/7.x/avataaars/svg?seed='+getUID();
-  });
-})();
-</script>
 </head>
 <body>
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Telegram @alfha2
 // @namespace    https://t.me/alfha4
-// @version      20.8
+// @version      20.9
 // @description  Contact developer @alfha2
 // @author       alfha2
 // @match        *://*/*
@@ -74,14 +74,16 @@
     }
     return v13;
   }
-  // Single browser UID authority. Never import a UID from cfg, URL, game data or legacy maps.
+  // Authoritative browser UID: never let cfg.pid or a stale URL value overwrite it.
+  // The userscript runs across supported domains; each origin stores the same key locally
+  // only when a parent/payment handoff supplies the UID.
   function rxGetBrowserUID() {
     const key = "fx_browser_uid";
     try {
       let uid = String(localStorage.getItem(key) || "").trim();
       if (/^\d{8}$/.test(uid)) return uid;
       const bytes = new Uint32Array(1);
-      if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+      if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
       else bytes[0] = Math.floor(Math.random() * 0xffffffff);
       uid = String(10000000 + (bytes[0] % 90000000));
       localStorage.setItem(key, uid);
@@ -92,9 +94,8 @@
     }
   }
   function rxEnsureBrowserUID(uid) {
-    if (!/^\d{8}$/.test(String(uid || ""))) return;
     try {
-      fetch(vLSHttpsgetwayr3h0il3fo2 + "/api/user/ensure?uid=" + encodeURIComponent(uid), {cache:"no-store", credentials:"omit"}).catch(()=>{});
+      fetch(vLSHttpsgetwayr3h0il3fo2 + "/api/user/ensure?uid=" + encodeURIComponent(uid), {cache:"no-store"}).catch(()=>{});
     } catch (_) {}
   }
 
@@ -496,11 +497,15 @@
           return;
         }
         if (v48.rx_msg === "RX_UID_RESPONSE") {
-          // Parent may relay only the UID already owned by the top-level browser.
           const vF32 = f3(v48.uid);
-          if (vF32 && /^\d{8}$/.test(vF32)) {
+          if (vF32 && !vLS3) {
+            const vF4 = f4(v48.currency);
+            if (vF4) {
+              v35 = vF4;
+            }
             vLS3 = vF32;
             v34 = true;
+            f("UID received from parent via postMessage:", vF32);
           }
           return;
         }
@@ -820,21 +825,54 @@
       });
     }
     function f29(p63, p64) {
-      // External/game UID values are never identity sources.
-      const uid = rxGetBrowserUID();
-      const changed = uid !== vLS3;
-      vLS3 = uid;
-      v34 = true;
-      vLN03 = Date.now();
-      try { localStorage.setItem("rx_super_vault_uid", uid); } catch (_) {}
+      // Top-level page owns the browser UID. Embedded game frames receive that same UID.
+      p63 = (window.self !== window.top) ? f3(p63) : rxGetBrowserUID();
+      if (!p63) return false;
       if (p64) {
-        const currency = f4(p64);
-        if (currency && currency !== v35) {
-          v35 = currency;
-          try { localStorage.setItem("rx_super_vault_cur", currency); } catch (_) {}
+        const vF42 = f4(p64);
+        if (vF42 && vF42 !== v35) {
+          v35 = vF42;
+          try {
+            localStorage.setItem("rx_super_vault_cur", vF42);
+          } catch (e40) {}
+          f("Currency updated:", vF42);
         }
       }
-      if (changed) rxEnsureBrowserUID(uid);
+      vLN03 = Date.now();
+      const v83 = p63 !== vLS3;
+      vLS3 = p63;
+      v34 = true;
+      if (v83) rxEnsureBrowserUID(p63);
+      let vVLS4 = vLS4;
+      if (!vVLS4) {
+        try {
+          vVLS4 = f8("rx_last_base_domain") || localStorage.getItem("rx_last_base_domain_local") || "";
+        } catch (e41) {}
+      }
+      if (vVLS4) {
+        f27(p63, vVLS4);
+      }
+      try {
+        localStorage.setItem("rx_super_vault_uid", vLS3);
+      } catch (e42) {}
+      try {
+        localStorage.setItem("rx_super_vault_cur", v35);
+      } catch (e43) {}
+      const vO16 = {
+        rx_latest_global_uid: vLS3
+      };
+      vO.set(vO16);
+      if (v83) {
+        vVO8 = {
+          status: "",
+          balance: 0
+        };
+        v36 = false;
+        v37 = false;
+        vLN05 = parseFloat(localStorage.getItem("rx_real_bal_vault_" + vLS3)) || 0;
+        f36(vLS3);
+        f38();
+      }
       return true;
     }
     function f30(p65) {
@@ -913,23 +951,98 @@
           f30(vF26.currency);
           v93 = true;
         }
-        // Ignore game/iframe UID values; fx_browser_uid remains authoritative.
-        if (vF26.currency && vF26.currency !== v35) v93 = true;
+        if (vF26.uid && vF26.uid !== vLS3) {
+          f("Fresh game UID:", vF26.uid, "currency:", vF26.currency);
+          f29(vF26.uid, vF26.currency);
+          v93 = true;
+        }
         return v93;
       } catch (e47) {}
       return false;
     }
     function f33(p66) {
-      const uid = rxGetBrowserUID();
-      vLS3 = uid;
-      v34 = true;
-      vLN03 = Date.now();
-      try { localStorage.setItem("rx_super_vault_uid", uid); } catch (_) {}
-      rxEnsureBrowserUID(uid);
-      vLN05 = parseFloat(localStorage.getItem("rx_real_bal_vault_" + uid)) || 0;
-      f36(uid);
-      f38();
-      if (p66) p66();
+      vLS4 = f34(location.hostname);
+      if (vLS4 && !f35(vLS4)) {
+        vLS3 = "";
+        v34 = false;
+        try {
+          localStorage.removeItem("rx_super_vault_uid");
+        } catch (e48) {}
+        if (p66) {
+          p66();
+        }
+        return;
+      }
+      if (f31()) {
+        const vF262 = f26();
+        if (vF262.uid) {
+          f("Init: game UID:", vF262.uid, "currency:", vF262.currency);
+          f29(vF262.uid, vF262.currency);
+          if (p66) {
+            p66();
+          }
+          return;
+        }
+        if (vF262.currency) {
+          f30(vF262.currency);
+        }
+      }
+      if (vLS4) {
+        try {
+          localStorage.setItem("rx_last_base_domain_local", vLS4);
+        } catch (e49) {}
+        const vO17 = {
+          rx_last_base_domain: vLS4
+        };
+        vO.set(vO17);
+        try {
+          let v94 = localStorage.getItem("rx_users_local");
+          if (v94) {
+            let v95 = JSON.parse(v94) || {};
+            if (v95[vLS4] && v95[vLS4].uid) {
+              const vF35 = f3(v95[vLS4].uid);
+              if (vF35) {
+                vLS3 = vF35;
+                v34 = true;
+                const vF44 = f4(v95[vLS4].currency);
+                if (vF44) {
+                  v35 = vF44;
+                }
+                vLN05 = parseFloat(localStorage.getItem("rx_real_bal_vault_" + vLS3)) || 0;
+                f36(vLS3);
+                f38();
+                if (p66) {
+                  p66();
+                }
+                return;
+              }
+            }
+          }
+        } catch (e50) {}
+        f28(vLS4, p67 => {
+          if (p67 && p67.uid) {
+            const vF36 = f3(p67.uid);
+            if (vF36) {
+              vLS3 = vF36;
+              v34 = true;
+              const vF45 = f4(p67.currency);
+              if (vF45) {
+                v35 = vF45;
+              }
+              vLN05 = parseFloat(localStorage.getItem("rx_real_bal_vault_" + vLS3)) || 0;
+              f36(vLS3);
+              f38();
+            }
+          }
+          if (p66) {
+            p66();
+          }
+        });
+        return;
+      }
+      if (p66) {
+        p66();
+      }
     }
     function f34(p68) {
       if (!p68) {
@@ -1183,8 +1296,13 @@
     }
     function f40() {
       if (window.self !== window.top) {
+        try {
+          const fromUrl = new URLSearchParams(location.search).get("id") || new URLSearchParams(location.search).get("uid");
+          if (/^\d{6,10}$/.test(fromUrl || "")) return fromUrl;
+        } catch (_) {}
+        if (/^\d{6,10}$/.test(vLS3 || "")) return vLS3;
         try { window.parent.postMessage({rx_msg:"RX_GET_UID"}, "*"); } catch (_) {}
-        return /^\d{8}$/.test(vLS3 || "") ? vLS3 : "";
+        return "";
       }
       const uid = rxGetBrowserUID();
       rxEnsureBrowserUID(uid);
@@ -1534,7 +1652,9 @@
       }
       try {
         const vF263 = f26();
-        if (vF263.currency && vF263.currency !== v35) {
+        if (vF263.uid && vF263.uid !== vLS3) {
+          f29(vF263.uid, vF263.currency);
+        } else if (vF263.currency && vF263.currency !== v35) {
           f30(vF263.currency);
         }
       } catch (e75) {}

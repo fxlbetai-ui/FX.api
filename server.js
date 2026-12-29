@@ -54,6 +54,17 @@ const adminAuth = (req,res,next) => {
     return res.status(401).json({ok:false,message:'Admin authentication required'});
   next();
 };
+// Register browser-generated 8-digit UID without overwriting existing user balances.
+app.get('/api/user/ensure', async (req,res)=>{
+  try {
+    const uid=String(req.query.uid||'').trim();
+    if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'UID must be exactly 8 digits'});
+    const ref=db.ref(`${USERS_PATH}/${uid}`);
+    const result=await ref.transaction(current => current && typeof current==='object' ? current : {balance:0,createdAt:admin.database.ServerValue.TIMESTAMP});
+    return res.json({ok:true,uid,created:result.committed});
+  } catch(e) { console.error('UID registration failed:',e); return res.status(500).json({ok:false,message:'UID registration failed'}); }
+});
+
 async function readBalance(uid) {
   const snap=await db.ref(`${USERS_PATH}/${uid}/${BALANCE_FIELD}`).get();
   return Number(snap.val() || 0);
@@ -134,14 +145,8 @@ app.post('/', async (req,res)=>{
 
 // Admin review endpoints. Approving a request is the only deposit-credit path.
 app.get('/api/admin/deposits', adminAuth, async (req,res)=>{
-  try {
-    const snap=await db.ref(DEPOSITS_PATH).orderByChild('createdAt').limitToLast(200).get();
-    const data=snap.val() || {};
-    return res.json({ok:true,requests:Object.entries(data).map(([id,v])=>({id,...v})).reverse()});
-  } catch (e) {
-    console.error('Admin deposit list failed:', e);
-    return res.status(500).json({ok:false,message:'Could not load deposit requests. Check Firebase index rules.',detail:process.env.NODE_ENV==='production'?undefined:e.message});
-  }
+  const snap=await db.ref(DEPOSITS_PATH).orderByChild('createdAt').limitToLast(200).get();
+  const data=snap.val() || {}; res.json({ok:true,requests:Object.entries(data).map(([id,v])=>({id,...v})).reverse()});
 });
 app.post('/api/admin/deposits/:id/approve', adminAuth, async (req,res)=>{
   try {
