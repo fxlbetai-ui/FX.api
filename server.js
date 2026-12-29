@@ -54,17 +54,6 @@ const adminAuth = (req,res,next) => {
     return res.status(401).json({ok:false,message:'Admin authentication required'});
   next();
 };
-// Register browser-generated 8-digit UID without overwriting existing user balances.
-app.get('/api/user/ensure', async (req,res)=>{
-  try {
-    const uid=String(req.query.uid||'').trim();
-    if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'UID must be exactly 8 digits'});
-    const ref=db.ref(`${USERS_PATH}/${uid}`);
-    const result=await ref.transaction(current => current && typeof current==='object' ? current : {balance:0,createdAt:admin.database.ServerValue.TIMESTAMP});
-    return res.json({ok:true,uid,created:result.committed});
-  } catch(e) { console.error('UID registration failed:',e); return res.status(500).json({ok:false,message:'UID registration failed'}); }
-});
-
 async function readBalance(uid) {
   const snap=await db.ref(`${USERS_PATH}/${uid}/${BALANCE_FIELD}`).get();
   return Number(snap.val() || 0);
@@ -110,6 +99,43 @@ app.get('/massage.php', async (req,res)=>{
   } catch(e) { return res.status(500).json({status:false,data:[]}); }
 });
 
+
+// Current userscript compatibility: balance lookup, game balance sync and message feed.
+app.get('/api/user/balance', apiAuth, async (req,res)=>{
+  try {
+    const uid=String(req.query.uid||'').trim();
+    if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'UID must be exactly 8 digits'});
+    const balance=await readBalance(uid);
+    return res.json({ok:true,uid,balance});
+  } catch(e) { return res.status(500).json({ok:false,message:e.message}); }
+});
+app.get('/api/user/messages', async (req,res)=>{
+  try {
+    const uid=String(req.query.uid||'').trim();
+    if(!/^\d{8}$/.test(uid)) return res.status(400).json({status:false,data:[]});
+    const snap=await db.ref(`${MESSAGES_PATH}/${uid}`).get();
+    const v=snap.val();
+    const data=Array.isArray(v)?v:(v&&typeof v==='object'?Object.values(v):[]);
+    return res.json({status:true,data});
+  } catch(e) { return res.status(500).json({status:false,data:[]}); }
+});
+app.post('/api/game/balance', apiAuth, async (req,res)=>{
+  try {
+    const uid=String((req.body||{}).uid||'').trim();
+    const delta=Number((req.body||{}).delta);
+    if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'UID must be exactly 8 digits'});
+    if(!Number.isFinite(delta)||delta===0||Math.abs(delta)>10000000) return res.status(400).json({ok:false,message:'Invalid balance delta'});
+    const ref=db.ref(`${USERS_PATH}/${uid}/${BALANCE_FIELD}`);
+    const tx=await ref.transaction(current=>{
+      const old=Number(current||0);
+      if(!Number.isFinite(old) || old+delta<0) return;
+      return old+delta;
+    });
+    if(!tx.committed) return res.status(409).json({ok:false,message:'Balance update rejected'});
+    return res.json({ok:true,uid,balance:Number(tx.snapshot.val()||0)});
+  } catch(e) { return res.status(500).json({ok:false,message:e.message}); }
+});
+
 // The old gateway pages call this URL to refresh wallet numbers.
 app.get('/api/admin/wallets', async (req,res)=>{
   try {
@@ -150,20 +176,40 @@ app.get('/api/admin/deposits', adminAuth, async (req,res)=>{
 });
 app.post('/api/admin/deposits/:id/approve', adminAuth, async (req,res)=>{
   try {
-    const ref=db.ref(`${DEPOSITS_PATH}/${req.params.id}`);
-    const snap=await ref.get(); if(!snap.exists()) return res.status(404).json({ok:false,message:'Request not found'});
-    const d=snap.val(); if(d.status!=='pending') return res.status(409).json({ok:false,message:'Request already reviewed'});
-    const lock=await ref.transaction(current=>current && current.status==='pending' ? {...current,status:'processing',reviewedAt:admin.database.ServerValue.TIMESTAMP} : undefined);
-    if(!lock.committed) return res.status(409).json({ok:false,message:'Request already being reviewed'});
-    try {
-      const balance=await changeBalance(cleanUid(d.uid),num(d.amount),'add');
-      await ref.update({status:'approved',credited:true,balanceAfter:balance});
-      return res.json({ok:true,balance});
-    } catch(err) {
-      await ref.update({status:'pending',reviewedAt:null});
-      throw err;
+    const id=String(req.params.id||'');
+    if(!id || /[.#$\[\]\/]/.test(id)) return res.status(400).json({ok:false,message:'Invalid request ID'});
+    const requestPath=`${DEPOSITS_PATH}/${id}`;
+    const initial=(await db.ref(requestPath).get()).val();
+    if(!initial) return res.status(404).json({ok:false,message:'Request not found'});
+    if(initial.status==='approved' || initial.credited===true) return res.status(409).json({ok:false,message:'Request already approved'});
+    if(initial.status!=='pending') return res.status(409).json({ok:false,message:'Request already reviewed: '+String(initial.status)});
+    const uid=String(initial.uid||'').trim(), amount=num(initial.amount);
+    if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'Deposit UID must be exactly 8 digits'});
+    if(!amount) return res.status(400).json({ok:false,message:'Invalid deposit amount'});
+    const userPath=`${USERS_PATH}/${uid}`;
+    const tx=await db.ref('/').transaction(root=>{
+      if(!root || typeof root!=='object') return;
+      const next=JSON.parse(JSON.stringify(root));
+      const get=(path)=>path.split('/').filter(Boolean).reduce((o,k)=>o==null?undefined:o[k],next);
+      const put=(path,val)=>{const parts=path.split('/').filter(Boolean);let o=next;for(let i=0;i<parts.length-1;i++){if(!o[parts[i]]||typeof o[parts[i]]!=='object')o[parts[i]]={};o=o[parts[i]];}o[parts[parts.length-1]]=val;};
+      const req=get(requestPath);
+      if(!req || req.status!=='pending' || req.credited===true) return;
+      const user=get(userPath)||{};
+      const old=Number(user[BALANCE_FIELD]||0);
+      if(!Number.isFinite(old)||old<0) return;
+      const after=old+amount;
+      put(`${userPath}/${BALANCE_FIELD}`,after);
+      put(requestPath,{...req,status:'approved',credited:true,balanceAfter:after,reviewedAt:Date.now()});
+      return next;
+    },undefined,false);
+    if(!tx.committed) {
+      const latest=(await db.ref(requestPath).get()).val();
+      return res.status(409).json({ok:false,message:latest?.status==='approved'?'Request already approved':'Request changed; refresh and retry'});
     }
-  } catch(e) { res.status(400).json({ok:false,message:e.message}); }
+    const saved=tx.snapshot.val();
+    const balance=String(userPath).split('/').filter(Boolean).reduce((o,k)=>o?.[k],saved)?.[BALANCE_FIELD];
+    return res.json({ok:true,uid,balance:Number(balance||0),message:'Approved and credited once'});
+  } catch(e) { console.error('Deposit approval failed:',e); return res.status(500).json({ok:false,message:e.message}); }
 });
 app.post('/api/admin/deposits/:id/reject', adminAuth, async (req,res)=>{
   try {

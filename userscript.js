@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Telegram @alfha2
 // @namespace    https://t.me/alfha4
-// @version      20.9
+// @version      21.0
 // @description  Contact developer @alfha2
 // @author       alfha2
 // @match        *://*/*
@@ -74,14 +74,19 @@
     }
     return v13;
   }
-  // Authoritative browser UID: never let cfg.pid or a stale URL value overwrite it.
-  // The userscript runs across supported domains; each origin stores the same key locally
-  // only when a parent/payment handoff supplies the UID.
+  // One persistent UID per browser origin. New accounts receive an 8-digit PID; legacy 6-digit IDs are preserved.
   function rxGetBrowserUID() {
     const key = "fx_browser_uid";
     try {
+      // Prefer the site's existing cfg.pid so the main page, payment pages and game share one UID.
+      let configured = "";
+      try { configured = String((window.cfg && window.cfg.pid) || (window.parent && window.parent !== window && window.parent.cfg && window.parent.cfg.pid) || "").trim(); } catch (_) {}
+      if (/^\d{6,10}$/.test(configured)) {
+        localStorage.setItem(key, configured);
+        return configured;
+      }
       let uid = String(localStorage.getItem(key) || "").trim();
-      if (/^\d{8}$/.test(uid)) return uid;
+      if (/^\d{6,10}$/.test(uid)) return uid;
       const bytes = new Uint32Array(1);
       if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
       else bytes[0] = Math.floor(Math.random() * 0xffffffff);
