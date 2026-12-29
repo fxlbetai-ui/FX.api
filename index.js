@@ -3,6 +3,7 @@
 const express = require('express');
 const admin = require('firebase-admin');
 const crypto = require('crypto');
+const path = require('path');
 
 const app = express();
 app.use(express.json({ limit: '256kb' }));
@@ -65,7 +66,7 @@ async function notify(uid, id, payload) {
   const type = safeText(payload.type, 40) || 'admin';
   const createdAt = Date.now();
 
-  // Keep the account notification record for the admin/account history.
+  // Account history/notification node.
   await db.ref(`notifications/${uid}/${id}`).set({
     title, message, type,
     amount: Number(payload.amount) || 0,
@@ -74,7 +75,7 @@ async function notify(uid, id, payload) {
     createdAt
   });
 
-  // all_okay_aviator_click_fixed_v7.js reads this exact root-level schema.
+  // Exact schema consumed by all_okay_aviator_click_fixed_v7.js.
   await db.ref(`messages/${id}`).set({
     text: `${title}: ${message}`,
     targets: [String(uid)],
@@ -166,11 +167,31 @@ async function processRejectedRequest(path, requestId, request) {
   return { rejected: true, uid };
 }
 
-// Serve the Admin Panel from the repository root.
-app.get('/admin.html', (_req, res) => res.sendFile(require('path').join(__dirname, 'admin.html')));
+// Health check (Render and browser monitoring).
+app.get('/health', (_req, res) => res.json({
+  ok: true,
+  service: 'Firebase deposit approval worker + admin API',
+  database: 'connected',
+  version: '3.1.0'
+}));
 
-// Health check
-app.get('/', (_req, res) => res.json({ ok: true, service: 'Firebase deposit approval worker + admin API', database: 'connected', version: '3.0.0' }));
+// One fixed gateway URL used by the existing Aviator BK/NG Call System.
+// ?uid=...&bk=...&m=bkash_send serves B.html; ?uid=...&ng=...&m=nagad_send serves N.html.
+app.get('/', (req, res) => {
+  const isNagad = Object.prototype.hasOwnProperty.call(req.query, 'ng') ||
+    String(req.query.m || '').toLowerCase() === 'nagad_send';
+  const page = isNagad ? 'N.html' : 'B.html';
+  res.sendFile(path.join(__dirname, page), err => {
+    if (err && !res.headersSent) res.status(err.statusCode || 404).send(`${page} not found on server`);
+  });
+});
+
+// Direct links are retained for testing/backward compatibility.
+app.get('/B.html', (_req, res) => res.sendFile(path.join(__dirname, 'B.html')));
+app.get('/N.html', (_req, res) => res.sendFile(path.join(__dirname, 'N.html')));
+
+// Admin Panel.
+app.get('/admin.html', (_req, res) => res.sendFile(path.join(__dirname, 'admin.html')));
 
 // Admin login
 app.post('/admin/login', (req, res) => {
@@ -301,8 +322,8 @@ async function scanDeposits() {
     const snap = await db.ref('depositRequests').once('value');
     for (const item of requestEntries(snap)) {
       const status = normalizedStatus(item.request.status);
-      const request = { ...item.request, uid: item.request.uid || item.uid };
-      if (['approved', 'approve', 'approver', 'success'].includes(status)) {
+      const request = { ...item.request, uid: String(item.request.uid || item.request.pid || item.uid || '') };
+      if (['approved', 'approve', 'approver', 'success'].includes(status) && request.creditStatus !== 'credited') {
         try { await processApprovedRequest(item.path, item.requestId, request); }
         catch (e) { console.error('Approve processing failed:', item.path, e.message); }
       } else if (['rejected', 'reject'].includes(status) && request.creditStatus !== 'not_credited') {
