@@ -193,6 +193,15 @@ app.get('/N.html', (_req, res) => res.sendFile(path.join(__dirname, 'N.html')));
 // Admin Panel.
 app.get('/admin.html', (_req, res) => res.sendFile(path.join(__dirname, 'admin.html')));
 
+// Game page.
+app.get('/game.html', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'game.html'), err => {
+    if (err && !res.headersSent) {
+      res.status(err.statusCode || 404).send('game.html not found on server');
+    }
+  });
+});
+
 // Admin login
 app.post('/admin/login', (req, res) => {
   const supplied = typeof req.body.password === 'string' ? req.body.password : '';
