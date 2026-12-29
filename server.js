@@ -17,7 +17,7 @@ const BALANCE_FIELD = process.env.BALANCE_FIELD || 'balance';
 const DEPOSITS_PATH = (process.env.DEPOSIT_REQUESTS_PATH || 'depositRequests').replace(/^\/+|\/+$/g,'');
 const MESSAGES_PATH = (process.env.MESSAGES_PATH || 'messages').replace(/^\/+|\/+$/g,'');
 const SETTINGS_PATH = (process.env.SETTINGS_PATH || 'settings/global').replace(/^\/+|\/+$/g,'');
-const RX_API_KEY = process.env.RX_API_KEY || 'RX_API';
+const RX_API_KEY = process.env.RX_API_KEY || ''; // Set a strong secret in Render; never expose it in browser code.
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || process.env.ADMIN_PASSWORD || '';
 if (!DB_URL) throw new Error('FIREBASE_DATABASE_URL is required');
 let serviceAccount;
@@ -187,6 +187,9 @@ app.post('/api/admin/deposits/:id/approve', adminAuth, async (req,res)=>{
     if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'Deposit UID must be exactly 8 digits'});
     if(!amount) return res.status(400).json({ok:false,message:'Invalid deposit amount'});
     const userPath=`${USERS_PATH}/${uid}`;
+    const noticeId=db.ref(MESSAGES_PATH).push().key;
+    const userNoticeId=db.ref(`${MESSAGES_PATH}/${uid}`).push().key;
+    const noticeTime=Date.now();
     const tx=await db.ref('/').transaction(root=>{
       if(!root || typeof root!=='object') return;
       const next=JSON.parse(JSON.stringify(root));
@@ -199,7 +202,10 @@ app.post('/api/admin/deposits/:id/approve', adminAuth, async (req,res)=>{
       if(!Number.isFinite(old)||old<0) return;
       const after=old+amount;
       put(`${userPath}/${BALANCE_FIELD}`,after);
-      put(requestPath,{...req,status:'approved',credited:true,balanceAfter:after,reviewedAt:Date.now()});
+      put(requestPath,{...req,status:'approved',credited:true,balanceAfter:after,reviewedAt:noticeTime});
+      const notice={message:`Deposit Successful — ৳${amount} আপনার ব্যালেন্সে যোগ হয়েছে।`,text:`Deposit Successful — ৳${amount} আপনার ব্যালেন্সে যোগ হয়েছে।`,active:true,targets:uid,style:'success',duration:10000,type:'deposit',createdAt:noticeTime,updatedAt:noticeTime};
+      put(`${MESSAGES_PATH}/${noticeId}`,notice);
+      put(`${MESSAGES_PATH}/${uid}/${userNoticeId}`,{message:notice.text,text:notice.text,createdAt:noticeTime,read:false,type:'deposit'});
       return next;
     },undefined,false);
     if(!tx.committed) {
@@ -242,7 +248,12 @@ app.post('/api/admin/messages/send', adminAuth, async (req,res)=>{
     if(!/^\d{8}$/.test(uid)) return res.status(400).json({ok:false,message:'UID must be exactly 8 digits'});
     if(!message) return res.status(400).json({ok:false,message:'Message cannot be empty'});
     const ref=db.ref(`${MESSAGES_PATH}/${uid}`).push();
-    await ref.set({message,text:message,createdAt:admin.database.ServerValue.TIMESTAMP,read:false});
+    const noticeRef=db.ref(MESSAGES_PATH).push();
+    const createdAt=Date.now();
+    await Promise.all([
+      ref.set({message,text:message,createdAt,read:false}),
+      noticeRef.set({message,text:message,active:true,targets:uid,style:'info',duration:8000,type:'message',createdAt,updatedAt:createdAt})
+    ]);
     return res.json({ok:true,uid,id:ref.key});
   } catch(e) { return res.status(500).json({ok:false,message:e.message}); }
 });
