@@ -41,7 +41,7 @@ if (serviceAccountBase64 || serviceAccountJson) {
   admin.initializeApp({credential:admin.credential.applicationDefault(),databaseURL:DB_URL});
 }
 const db = admin.database();
-const cleanUid = v => { const uid=String(v || '').trim(); return /^\\d{8}$/.test(uid) ? uid : ''; };
+const cleanUid = v => { const uid=String(v || '').trim(); return /^\d{8}$/.test(uid) ? uid : ''; };
 const num = v => { const n=Number(v); return Number.isFinite(n) && n>0 && n<=10000000 ? n : 0; };
 const apiAuth = (req,res,next) => {
   const key = req.query.api_key || req.body.api_key || req.get('x-api-key');
@@ -57,7 +57,7 @@ const adminAuth = (req,res,next) => {
 // Create a user record only when this exact UID does not already exist.
  // Never search for, copy, or merge data from another UID.
 async function ensureUser(uid) {
-  if (!/^\\d{8}$/.test(String(uid || ''))) throw new Error('UID must be exactly 8 digits');
+  if (!/^\d{8}$/.test(String(uid || ''))) throw new Error('UID must be exactly 8 digits');
   const ref=db.ref(`${USERS_PATH}/${uid}`);
   const result=await ref.transaction(current=>{
     if (current !== null && current !== undefined) return;
