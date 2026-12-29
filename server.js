@@ -41,7 +41,7 @@ if (serviceAccountBase64 || serviceAccountJson) {
   admin.initializeApp({credential:admin.credential.applicationDefault(),databaseURL:DB_URL});
 }
 const db = admin.database();
-const cleanUid = v => String(v || '').trim().replace(/[.#$\[\]\/]/g,'').slice(0,160);
+const cleanUid = v => { const uid=String(v || '').trim(); return /^\d{8}$/.test(uid) ? uid : ''; };
 const num = v => { const n=Number(v); return Number.isFinite(n) && n>0 && n<=10000000 ? n : 0; };
 const apiAuth = (req,res,next) => {
   const key = req.query.api_key || req.body.api_key || req.get('x-api-key');
@@ -139,63 +139,65 @@ app.get('/api/admin/deposits', adminAuth, async (req,res)=>{
 });
 app.post('/api/admin/deposits/:id/approve', adminAuth, async (req,res)=>{
   try {
-    const depositId=String(req.params.id || '');
-    if (!depositId || /[.#$\[\]\/]/.test(depositId))
-      return res.status(400).json({ok:false,message:'Invalid deposit request ID'});
-
-    // One RTDB root transaction atomically changes the request AND credits its UID.
-    // This prevents two simultaneous approvals (or retries) from crediting twice.
-    const depositPath=`${DEPOSITS_PATH}/${depositId}`;
-    const reviewedAt=Date.now();
-    let outcome='';
-    let finalBalance=null;
-    const result=await db.ref('/').transaction(root=>{
-      outcome=''; finalBalance=null;
-      if (!root || typeof root!=='object') { outcome='not-found'; return; }
-      const data=JSON.parse(JSON.stringify(root));
-      const getAt=(obj,path)=>path.split('/').filter(Boolean).reduce((v,k)=>v && typeof v==='object' ? v[k] : undefined,obj);
-      const setAt=(obj,path,value)=>{
-        const parts=path.split('/').filter(Boolean); let node=obj;
-        for(let i=0;i<parts.length-1;i++){
-          const key=parts[i]; if(!node[key] || typeof node[key]!=='object') node[key]={}; node=node[key];
-        }
-        node[parts[parts.length-1]]=value;
-      };
-      const deposit=getAt(data,depositPath);
-      if (!deposit) { outcome='not-found'; return; }
-      if (deposit.status==='approved' && deposit.credited===true) {
-        outcome='already-approved';
-        finalBalance=Number(getAt(data,`${USERS_PATH}/${deposit.uid}/${BALANCE_FIELD}`) || 0);
-        return; // no write, so no second credit
-      }
-      if (deposit.status!=='pending') { outcome='not-pending'; return; }
-      const uid=String(deposit.uid || '').trim();
-      const amount=num(deposit.amount);
-      if (!/^\d{8}$/.test(uid) || !amount) { outcome='invalid-request'; return; }
-      const userPath=`${USERS_PATH}/${uid}`;
-      let user=getAt(data,userPath);
-      if (!user || typeof user!=='object' || Array.isArray(user)) user={uid};
-      const old=Number(user[BALANCE_FIELD] || 0);
-      if (!Number.isFinite(old) || old<0) { outcome='invalid-balance'; return; }
-      finalBalance=old+amount;
-      user={...user,uid,[BALANCE_FIELD]:finalBalance};
-      setAt(data,userPath,user);
-      setAt(data,depositPath,{...deposit,status:'approved',credited:true,balanceAfter:finalBalance,reviewedAt});
-      outcome='approved';
-      return data;
-    }, undefined, false);
-
-    if (!result.committed) {
-      if (outcome==='already-approved') return res.status(409).json({ok:false,message:'Already approved; balance was not credited again',balance:finalBalance});
-      if (outcome==='not-found') return res.status(404).json({ok:false,message:'Request not found'});
-      if (outcome==='not-pending') return res.status(409).json({ok:false,message:'Request is not pending; check its status before retrying'});
-      if (outcome==='invalid-request') return res.status(400).json({ok:false,message:'Deposit has invalid UID or amount'});
-      if (outcome==='invalid-balance') return res.status(409).json({ok:false,message:'User balance is invalid; no credit was applied'});
-      return res.status(409).json({ok:false,message:'Approval was not committed; refresh requests and check balance'});
+    const id=String(req.params.id || '');
+    if (!id || /[.#$\[\]\/]/.test(id)) return res.status(400).json({ok:false,message:'Invalid request ID'});
+    const ref=db.ref(`${DEPOSITS_PATH}/${id}`);
+    const snap=await ref.get();
+    if(!snap.exists()) return res.status(404).json({ok:false,message:'Request not found'});
+    const d=snap.val();
+    const uid=cleanUid(d.uid), amount=num(d.amount);
+    if(!uid || !amount) return res.status(400).json({ok:false,message:'Deposit has invalid UID or amount'});
+    if(d.status==='rejected') return res.status(409).json({ok:false,message:'Rejected request cannot be approved'});
+    if(d.status==='approved' && d.credited===true) {
+      const balance=await readBalance(uid);
+      return res.json({ok:true,alreadyCredited:true,uid,balance,message:'Already approved; balance was not added again'});
     }
-    return res.json({ok:true,status:'approved',credited:true,balance:finalBalance,message:'Approved and credited exactly once'});
-  } catch(e) { return res.status(500).json({ok:false,message:e.message}); }
+    // Permit retry from processing: a previous request may have credited the user
+    // but failed before the deposit status update. The per-user ledger below makes retry safe.
+    const lock=await ref.transaction(current=>{
+      if(!current || current.status==='rejected' || (current.status==='approved' && current.credited===true)) return;
+      if(current.status!=='pending' && current.status!=='processing') return;
+      return {...current,status:'processing',reviewedAt:Date.now()};
+    });
+    if(!lock.committed) {
+      const latest=(await ref.get()).val() || {};
+      if(latest.status==='approved' && latest.credited===true) {
+        const balance=await readBalance(uid);
+        return res.json({ok:true,alreadyCredited:true,uid,balance});
+      }
+      return res.status(409).json({ok:false,message:'Request cannot be approved in its current state'});
+    }
+
+    // One transaction updates this exact user's balance AND records this deposit ID.
+    // Repeated clicks/retries cannot credit the same request twice.
+    const userRef=db.ref(`${USERS_PATH}/${uid}`);
+    let creditedNow=false;
+    const credit=await userRef.transaction(current=>{
+      creditedNow=false;
+      const user=(current && typeof current==='object') ? {...current} : {uid};
+      const ledger=(user.creditedDeposits && typeof user.creditedDeposits==='object') ? {...user.creditedDeposits} : {};
+      if (ledger[id] === true) return user;
+      const old=Number(user[BALANCE_FIELD] || 0);
+      if (!Number.isFinite(old) || old < 0) return;
+      user[BALANCE_FIELD]=old+amount;
+      creditedNow=true;
+      user.uid=uid;
+      ledger[id]=true;
+      user.creditedDeposits=ledger;
+      return user;
+    });
+    if(!credit.committed) throw new Error('Could not update user balance');
+    const user=credit.snapshot.val() || {};
+    const balance=Number(user[BALANCE_FIELD] || 0);
+    const alreadyCredited=!creditedNow;
+    await ref.update({status:'approved',credited:true,balanceAfter:balance,reviewedAt:admin.database.ServerValue.TIMESTAMP});
+    return res.json({ok:true,uid,balance,alreadyCredited,message:'Deposit approved'});
+  } catch(e) {
+    console.error('Deposit approval failed:',e);
+    return res.status(500).json({ok:false,message:e.message || 'Deposit approval failed'});
+  }
 });
+
 app.post('/api/admin/deposits/:id/reject', adminAuth, async (req,res)=>{
   try {
     const ref=db.ref(`${DEPOSITS_PATH}/${req.params.id}`);
