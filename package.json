@@ -1,11 +1,15 @@
 {
   "name": "fx-api",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
-  "description": "FX.api unified payment gateway and Firebase admin API",
+  "description": "Unified Aviator gateway, shared Firebase wallet and admin API",
   "main": "index.js",
-  "scripts": { "start": "node index.js" },
-  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "express": "^4.21.2",
     "firebase-admin": "^13.0.2",
