@@ -155,7 +155,7 @@
 
 </head>
 <body>
-    <div class="container design-3 provider-bkash">
+    <div class="container design-3 provider-nagad">
             <div id="loadingOverlay" class="loading-overlay"><div class="spinner"></div></div>
         <div id="depositPage">
             <div class="header">
@@ -184,7 +184,7 @@
                     <div class="label">Wallet No<span class="asterisk">*</span></div>
                     <div class="instruction" id="text-instruction"></div>
                     <div class="copy-box">
-                        <span class="number" id="walletNumber">01300755466</span>
+                        <span class="number" id="walletNumber">নম্বর লোড হচ্ছে...</span>
                         <button class="copy-btn" onclick="copyNumber()">
                             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                             <span id="text-copy-btn">কপি</span>
@@ -218,8 +218,8 @@
         </div>
         <script>
         const gatewayParams = new URLSearchParams(window.location.search);
-        const requestedMethod = String(gatewayParams.get('method') || 'bkash').toLowerCase();
-        let currentMethod = (requestedMethod === 'nagad' || requestedMethod === 'bkash') ? requestedMethod : 'bkash';
+        const requestedMethod = String(gatewayParams.get('method') || 'nagad').toLowerCase();
+        let currentMethod = (requestedMethod === 'nagad' || requestedMethod === 'bkash') ? requestedMethod : 'nagad';
         const amountFromParent = Number(gatewayParams.get('amount'));
         let depositAmount = Number.isFinite(amountFromParent) && amountFromParent > 0 && amountFromParent <= 10000000 ? amountFromParent : 500;
         const HAS_AMOUNT = true;
@@ -227,7 +227,7 @@
         let CARD_KEY = currentMethod === 'nagad' ? 'nagad_send' : 'bkash_send';
         const BONUS_PERCENT = 0;
         const CREDIT_AMOUNT = depositAmount;
-        let currentWalletNumber = "01300755466";
+        let currentWalletNumber = "";
         let currentTxType = String(gatewayParams.get('tx_type') || 'personal').toLowerCase();
         let formattedAmount = 'BDT ' + depositAmount.toLocaleString('en-BD', {minimumFractionDigits:2, maximumFractionDigits:2});
         let formattedCredit = formattedAmount;
@@ -256,19 +256,7 @@
             if (amountEl) amountEl.textContent = formattedAmount;
             setupGatewayUI();
             // Dynamic live fetch — ensures admin panel changes reflect immediately, bypasses browser cache
-            fetch('/api/admin/wallets')
-                .then(function(r){ return r.json(); })
-                .then(function(d){
-                    if (d && d.wallets) {
-                        const live = currentMethod === 'nagad' ? d.wallets.nagad : d.wallets.bkash;
-                        if (live && live.trim()) {
-                            currentWalletNumber = live.trim();
-                            const el = document.getElementById('walletNumber');
-                            if (el) el.innerText = currentWalletNumber;
-                        }
-                    }
-                })
-                .catch(function(){});
+            fetch('https://firebase-deposit-approval.onrender.com/api/public/payment-settings', {cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('settings');return r.json();}).then(function(d){const live=d&&d.wallets?(currentMethod==='nagad'?d.wallets.nagad:d.wallets.bkash):'';currentWalletNumber=live?live.trim():'';const el=document.getElementById('walletNumber');if(el)el.innerText=currentWalletNumber||'Admin নম্বর সেট করেননি';}).catch(function(){const el=document.getElementById('walletNumber');if(el)el.innerText='নম্বর লোড হয়নি';});
         }
         function getDynamicContent(lang){
             let isCashout = (String(currentTxType).toLowerCase()==='cashout');
