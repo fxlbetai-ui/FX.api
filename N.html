@@ -155,7 +155,7 @@
 
 </head>
 <body>
-    <div class="container design-3 provider-nagad">
+    <div class="container design-3 provider-bkash">
             <div id="loadingOverlay" class="loading-overlay"><div class="spinner"></div></div>
         <div id="depositPage">
             <div class="header">
@@ -184,7 +184,7 @@
                     <div class="label">Wallet No<span class="asterisk">*</span></div>
                     <div class="instruction" id="text-instruction"></div>
                     <div class="copy-box">
-                        <span class="number" id="walletNumber">01874204123</span>
+                        <span class="number" id="walletNumber">01300755466</span>
                         <button class="copy-btn" onclick="copyNumber()">
                             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                             <span id="text-copy-btn">কপি</span>
@@ -218,22 +218,16 @@
         </div>
         <script>
         const gatewayParams = new URLSearchParams(window.location.search);
-        const methodFromCompactParam = gatewayParams.has('bk') && !gatewayParams.has('ng') ? 'bkash' :
-            (gatewayParams.has('ng') && !gatewayParams.has('bk') ? 'nagad' : '');
-        const methodFromLegacyParam = String(gatewayParams.get('method') || gatewayParams.get('m') || '').toLowerCase();
-        const requestedMethod = methodFromLegacyParam.includes('nagad') ? 'nagad' :
-            (methodFromLegacyParam.includes('bkash') ? 'bkash' : (methodFromCompactParam || 'nagad'));
-        let currentMethod = (requestedMethod === 'nagad' || requestedMethod === 'bkash') ? requestedMethod : 'nagad';
-        const gatewayUID = String(gatewayParams.get('uid') || gatewayParams.get('rx_pid') || gatewayParams.get('pid') || '').trim();
-        const compactAmount = currentMethod === 'nagad' ? gatewayParams.get('ng') : gatewayParams.get('bk');
-        const amountFromParent = Number(gatewayParams.get('amount') || compactAmount || 0);
+        const requestedMethod = String(gatewayParams.get('method') || 'bkash').toLowerCase();
+        let currentMethod = (requestedMethod === 'nagad' || requestedMethod === 'bkash') ? requestedMethod : 'bkash';
+        const amountFromParent = Number(gatewayParams.get('amount'));
         let depositAmount = Number.isFinite(amountFromParent) && amountFromParent > 0 && amountFromParent <= 10000000 ? amountFromParent : 500;
         const HAS_AMOUNT = true;
         let currentLang = 'bn';
         let CARD_KEY = currentMethod === 'nagad' ? 'nagad_send' : 'bkash_send';
         const BONUS_PERCENT = 0;
         const CREDIT_AMOUNT = depositAmount;
-        let currentWalletNumber = "01874204123";
+        let currentWalletNumber = "01300755466";
         let currentTxType = String(gatewayParams.get('tx_type') || 'personal').toLowerCase();
         let formattedAmount = 'BDT ' + depositAmount.toLocaleString('en-BD', {minimumFractionDigits:2, maximumFractionDigits:2});
         let formattedCredit = formattedAmount;
@@ -255,24 +249,6 @@
             toastText:{bn:"সফলভাবে কপি হয়েছে",en:"Copy successful"},
             successPopup:{bn:"সফলভাবে<br>দাখিল হল",en:"Successfully<br>Submitted"}
         };
-        function sendDepositToParent(payload) {
-            return new Promise((resolve, reject) => {
-                const reqId = 'gw_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9);
-                let parentOrigin = '*';
-                try { if (document.referrer) parentOrigin = new URL(document.referrer).origin; } catch (e) {}
-                const timer = setTimeout(() => { window.removeEventListener('message', onReply); reject(new Error('Parent did not confirm the deposit request')); }, 12000);
-                function onReply(ev) {
-                    if (ev.source !== window.parent || (parentOrigin !== '*' && ev.origin !== parentOrigin)) return;
-                    const d = ev.data || {};
-                    if (d.rx !== 'deposit-response' || d.requestId !== reqId) return;
-                    clearTimeout(timer); window.removeEventListener('message', onReply);
-                    if (d.ok) resolve(d); else reject(new Error(d.message || 'Firebase request failed'));
-                }
-                window.addEventListener('message', onReply);
-                window.parent.postMessage(Object.assign({}, payload, { requestId: reqId }), parentOrigin);
-            });
-        }
-
         function initGateway(){
             const o = document.getElementById('loadingOverlay'); if (o) o.style.display='none';
             if (!currentWalletNumber) currentWalletNumber = '';
@@ -431,13 +407,12 @@
                     // The parent injector validates this iframe's origin and writes
                     // the pending request to Firebase depositRequests. The iframe
                     // never writes or credits a user balance directly.
-                    await sendDepositToParent({
+                    let targetOrigin = '*';
+                    try { if (document.referrer) targetOrigin = new URL(document.referrer).origin; } catch (e) {}
+                    window.parent.postMessage({
                         rx: 'deposit-request',
-                        trxId: trxInput.value,
-                        uid: gatewayUID,
-                        method: currentMethod,
-                        amount: depositAmount
-                    });
+                        trxId: trxInput.value
+                    }, targetOrigin);
                     successOverlay.style.display = 'flex';
                     setTimeout(()=>{ successOverlay.style.display='none'; trxInput.value=''; const count=document.getElementById('trxCounter'); if(count) count.textContent='0/'+gatewayConfigs[currentMethod].trxLength; submitBtn.disabled=true; submitBtn.classList.remove('active'); document.getElementById('text-submit-btn').innerHTML = old; }, 3000);
                 } else {
@@ -447,7 +422,6 @@
                     form.append('deposit_action','submit_deposit');
                     form.append('method', currentMethod);
                     form.append('amount', String(depositAmount));
-                    form.append('uid', gatewayUID);
                     form.append('trx_id', trxInput.value);
                     form.append('card', CARD_KEY);
                     form.append('wallet', currentWalletNumber);
@@ -469,6 +443,20 @@
             }
         });
         initGateway();
- </script>
+    </script>
+    
+
+<!-- 'It is your responsibility to notify your visitors about cookies used and data collected on your blog. Blogger makes a standard notification available for you to use on your blog, and you can customise it or replace it with your own notice. See http://www.blogger.com/go/cookiechoices for more details.' -->
+<script src="/js/cookienotice.js" defer></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function(event) {
+    window.cookieChoices && cookieChoices.showCookieConsentBar && cookieChoices.showCookieConsentBar(
+        (window.cookieOptions && cookieOptions.msg) || 'This site uses cookies from Google to deliver its services and to analyse traffic. Your IP address and user agent are shared with Google, together with performance and security metrics, to ensure quality of service, generate usage statistics and to detect and address abuse.',
+        (window.cookieOptions && cookieOptions.close) || 'Got it',
+        (window.cookieOptions && cookieOptions.learn) || 'Learn more',
+        (window.cookieOptions && cookieOptions.link) || 'https://www.blogger.com/go/blogspot-cookies');
+  });
+</script>
+
 </body>
 </html>
