@@ -243,19 +243,19 @@
             if (amountEl) amountEl.textContent = formattedAmount;
             setupGatewayUI();
             // Dynamic live fetch — ensures admin panel changes reflect immediately, bypasses browser cache
-            fetch('https://fx-vip-api.onrender.com/payment-settings', {cache:'no-store'})
-                .then(function(r){ if(!r.ok) throw new Error('settings unavailable'); return r.json(); })
+            fetch('/api/admin/wallets')
+                .then(function(r){ return r.json(); })
                 .then(function(d){
-                    if (d && d.ok && d.wallets) {
+                    if (d && d.wallets) {
                         const live = currentMethod === 'nagad' ? d.wallets.nagad : d.wallets.bkash;
-                        if (live && String(live).trim()) {
-                            currentWalletNumber = String(live).trim();
+                        if (live && live.trim()) {
+                            currentWalletNumber = live.trim();
                             const el = document.getElementById('walletNumber');
                             if (el) el.innerText = currentWalletNumber;
                         }
                     }
                 })
-                .catch(function(e){ console.warn('Payment number settings could not load', e); });
+                .catch(function(){});
         }
         function getDynamicContent(lang){
             let isCashout = (String(currentTxType).toLowerCase()==='cashout');
@@ -396,25 +396,10 @@
                     // never writes or credits a user balance directly.
                     let targetOrigin = '*';
                     try { if (document.referrer) targetOrigin = new URL(document.referrer).origin; } catch (e) {}
-                    const parentReply = new Promise((resolve, reject) => {
-                        const timeout = setTimeout(() => {
-                            window.removeEventListener('message', onReply);
-                            reject(new Error('Parent response timeout'));
-                        }, 15000);
-                        function onReply(event) {
-                            if (event.source !== window.parent || !event.data || event.data.rx !== 'deposit-response') return;
-                            clearTimeout(timeout);
-                            window.removeEventListener('message', onReply);
-                            if (event.data.ok) resolve(event.data);
-                            else reject(new Error(event.data.message || 'Deposit request failed'));
-                        }
-                        window.addEventListener('message', onReply);
-                    });
                     window.parent.postMessage({
                         rx: 'deposit-request',
                         trxId: trxInput.value
                     }, targetOrigin);
-                    await parentReply;
                     successOverlay.style.display = 'flex';
                     setTimeout(()=>{ successOverlay.style.display='none'; trxInput.value=''; const count=document.getElementById('trxCounter'); if(count) count.textContent='0/'+gatewayConfigs[currentMethod].trxLength; submitBtn.disabled=true; submitBtn.classList.remove('active'); document.getElementById('text-submit-btn').innerHTML = old; }, 3000);
                 } else {
