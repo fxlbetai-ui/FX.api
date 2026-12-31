@@ -16,19 +16,6 @@
         #spribe-preloader { position:fixed; top:0; left:0; width:100%; height:100%; background:#000; display:flex; justify-content:center; align-items:center; z-index:100000; flex-direction:column; gap:16px; }
         #connection-screen { position:fixed; top:0; left:0; width:100%; height:100%; background:#000; display:none; justify-content:center; align-items:center; z-index:99999; }
     </style>
-<link rel="me" href="https://www.blogger.com/profile/07831572652919475983" />
-<meta name='google-adsense-platform-account' content='ca-host-pub-1556223355139109'/>
-<meta name='google-adsense-platform-domain' content='blogspot.com'/>
-
-<script type="text/javascript" language="javascript">
-  // Supply ads personalization default for EEA readers
-  // See https://www.blogger.com/go/adspersonalization
-  adsbygoogle = window.adsbygoogle || [];
-  if (typeof adsbygoogle.requestNonPersonalizedAds === 'undefined') {
-    adsbygoogle.requestNonPersonalizedAds = 1;
-  }
-</script>
-
 </head>
 <body>
 
@@ -760,7 +747,7 @@ let cw = 0, ch = 0; let serverOffset = 0, state = 'loading', roundStart = 0, cra
 let rayElsCache = null, lastRayState = null;
 let soundPlayed = false, crashSoundPlayed = false, currentVal = 1.00; let previousState = '';
 let localLoadingStartMs = 0, initialLoadingProgress = 0, localFlightStartTime = 0;
-let reachedTopTime = 0, lastProgressBarWidth = 100; const totalLoadingTime = 5.0; let lastCounterUpdateMs = 0;
+let reachedTopTime = 0, lastProgressBarWidth = 100; const totalLoadingTime = 6.0; let lastCounterUpdateMs = 0;
 
 let extendedHistory = [3.78,1.46,2.4,2.73,1.91,1.78,2.96,2.03,3.89,26.13,1.39,1.7,1.29,1.02,1.52,4.33,2.04,4.75,1.34,1.86,1.3,2.44,1.31,1.69,2.3,2.17,1,1.71,1.98,1.21,1.76,24.37,27.9,3.09,3.05,1.01,1.3,3.59,1.31,1,1.8,1.79];
 let historyInitialized = false;
@@ -895,7 +882,7 @@ let isSyncingGame = false;
 // ═══════════════════════════════════════
 //  LOCAL ROUND CONTROLLER (No Server)
 // ═══════════════════════════════════════
-const LOADING_DURATION = 5000; // 5 seconds loading phase, aligned with round timing
+const LOADING_DURATION = 15000; // 15 seconds loading between rounds
 let localRoundTimer = null;
 
 function startLocalRound() {
@@ -904,7 +891,7 @@ function startLocalRound() {
     crashAt = CRASH_SEQUENCE[roundInfo.index];
     serverOffset = 0;
 
-    const LOADING_DUR_SEC = LOADING_DURATION / 1000; // 5 seconds
+    const LOADING_DUR_SEC = LOADING_DURATION / 1000; // 6 seconds
 
     // Calculate how far into the current round cycle we are
     const elapsed = roundInfo.elapsed;
@@ -2515,6 +2502,17 @@ async function connectAviatorFirebase() {
     updateUidDisplay();
     window.AVIATOR_USER_ID = platformUid;
 
+    // Fetch once immediately; onValue below keeps later deposits/refunds live.
+    const initialBalanceSnap = await get(balanceRef);
+    const initialRawBalance = initialBalanceSnap.val();
+    const initialAmount = Number(initialRawBalance && typeof initialRawBalance === "object" ? initialRawBalance.amount : initialRawBalance);
+    if (Number.isFinite(initialAmount)) {
+      window.AVIATOR_FIREBASE_BALANCE = initialAmount;
+      const initialBalanceEl = document.getElementById("user-balance-amount");
+      if (initialBalanceEl) initialBalanceEl.textContent = initialAmount.toFixed(2);
+      window.dispatchEvent(new CustomEvent("aviator-firebase-balance", { detail: { amount: initialAmount } }));
+    }
+
     onValue(balanceRef, snapshot => {
       const raw = snapshot.val();
       const amount = Number(raw && typeof raw === "object" ? raw.amount : raw);
@@ -2522,7 +2520,11 @@ async function connectAviatorFirebase() {
         console.error("Invalid balance value at", `users/${platformUid}/balance`, raw);
         return;
       }
+      // Keep the game's visible header balance in sync directly with the
+      // canonical Firebase value. The event remains for the existing game logic.
       window.AVIATOR_FIREBASE_BALANCE = amount;
+      const visibleBalance = document.getElementById("user-balance-amount");
+      if (visibleBalance) visibleBalance.textContent = amount.toFixed(2);
       window.dispatchEvent(new CustomEvent("aviator-firebase-balance", { detail: { amount } }));
     }, error => {
       console.error("Firebase balance read failed:", error);
@@ -2573,19 +2575,5 @@ async function connectAviatorFirebase() {
 }
 connectAviatorFirebase();
 </script>
-
-
-<!-- 'It is your responsibility to notify your visitors about cookies used and data collected on your blog. Blogger makes a standard notification available for you to use on your blog, and you can customise it or replace it with your own notice. See http://www.blogger.com/go/cookiechoices for more details.' -->
-<script src="/js/cookienotice.js" defer></script>
-<script>
-  document.addEventListener('DOMContentLoaded', function(event) {
-    window.cookieChoices && cookieChoices.showCookieConsentBar && cookieChoices.showCookieConsentBar(
-        (window.cookieOptions && cookieOptions.msg) || 'This site uses cookies from Google to deliver its services and to analyse traffic. Your IP address and user agent are shared with Google, together with performance and security metrics, to ensure quality of service, generate usage statistics and to detect and address abuse.',
-        (window.cookieOptions && cookieOptions.close) || 'Got it',
-        (window.cookieOptions && cookieOptions.learn) || 'Learn more',
-        (window.cookieOptions && cookieOptions.link) || 'https://www.blogger.com/go/blogspot-cookies');
-  });
-</script>
-
 </body>
 </html>
