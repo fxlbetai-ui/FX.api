@@ -199,17 +199,14 @@ app.get('/', (req, res, next) => {
   if (hasBk && hasNg) {
     return res.status(400).send('Invalid payment request: choose either bKash or Nagad.');
   }
-  if (hasBk) {
-    return res.sendFile(require('path').join(__dirname, 'B.html'), err => {
-      if (err && !res.headersSent) res.status(err.statusCode || 404).send('B.html payment page not found');
-    });
-  }
-  if (hasNg) {
-    return res.sendFile(require('path').join(__dirname, 'N.html'), err => {
-      if (err && !res.headersSent) res.status(err.statusCode || 404).send('N.html payment page not found');
-    });
-  }
-  return res.json({ ok: true, service: 'Firebase deposit approval worker + payment gateway', database: 'connected', version: '3.1.0' });
+  // Preserve the legacy gateway behavior: opening the root URL without
+  // parameters shows the bKash page. Explicit ng/nagad_send selects Nagad;
+  // bk/bkash_send and the no-parameter root select bKash.
+  const isNagad = hasNg || String(req.query.m || '').toLowerCase() === 'nagad_send';
+  const page = isNagad ? 'N.html' : 'B.html';
+  return res.sendFile(require('path').join(__dirname, page), err => {
+    if (err && !res.headersSent) res.status(err.statusCode || 404).send(`${page} payment page not found`);
+  });
 });
 
 // Admin login
